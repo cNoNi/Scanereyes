@@ -1,6 +1,6 @@
 <resources>
     <string name="app_name">Scanereyes</string>
-    <string name="take_photo">Take Photo</string>
+    <string name="take_photo">Zrób zdjęcie</string>
     <string name="settings">Ustawienia</string>
     <string name="settings_dialog_title">Ustawienia serwera i aparatu</string>
     <string name="settings_dialog_message">Wprowadź adres IP serwera WebSocket:</string>
@@ -11,6 +11,11 @@
     <string name="cancel">Anuluj</string>
     <string name="ip_saved">Zapisano ustawienia</string>
     <string name="ip_empty_error">Adres IP nie może być pusty</string>
+    <string name="ip_invalid_error">Niepoprawny adres serwera. Podaj sam adres IP lub nazwę hosta (bez ws:// i portu).</string>
+    <string name="camera_permission_denied">Brak uprawnienia do aparatu. Naciśnij przycisk zdjęcia, aby spróbować ponownie.</string>
+    <string name="camera_not_ready">Aparat nie jest gotowy</string>
+    <string name="photo_capture_failed">Nie udało się zrobić zdjęcia</string>
+    <string name="photo_counter">%1$d</string>
     <string name="status_connected">CON</string>
     <string name="status_disconnected">DIS</string>
 </resources>

@@ -38,8 +38,6 @@ android {
     }
 
     buildToolsVersion = rootProject.extra["buildToolsVersion"] as String
-    ndkVersion = "30.0.15729638 rc2"
-
 }
 dependencies {
     implementation(libs.androidx.activity.ktx)
@@ -54,9 +52,7 @@ dependencies {
     implementation(libs.androidx.camera.core)
     implementation(libs.androidx.camera.camera2)
     implementation(libs.androidx.camera.lifecycle)
-    implementation(libs.androidx.camera.video)
     implementation(libs.androidx.camera.view)
-    implementation(libs.androidx.camera.extensions1)
 
     implementation(libs.okhttp)
 }

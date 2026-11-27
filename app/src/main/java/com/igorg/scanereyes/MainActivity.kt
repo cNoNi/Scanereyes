@@ -13,6 +13,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
@@ -34,11 +35,23 @@ import java.util.concurrent.TimeUnit
 class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
-    private lateinit var ws: WebSocketManager
+    private val viewModel: ScannerViewModel by viewModels()
+    private val ws: WebSocketManager get() = viewModel.ws
 
     private var camera: Camera? = null
     private var imageCapture: ImageCapture? = null
     private var lastFocusPoint: Pair<Float, Float>? = null
+    private var isCapturing = false
+
+    private val wsListener = object : WebSocketManager.Listener {
+        override fun onTakePhoto() {
+            runOnUiThread { takePhoto(fromServer = true) }
+        }
+
+        override fun onConnectionStatusChanged(isConnected: Boolean) {
+            runOnUiThread { updateConnectionStatus(isConnected) }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -46,19 +59,14 @@ class MainActivity : AppCompatActivity() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
-        ws = WebSocketManager(
-            onTakePhoto = {
-                runOnUiThread { takePhoto() }
-            },
-            onConnectionStatusChanged = { isConnected ->
-                runOnUiThread {
-                    updateConnectionStatus(isConnected)
-                }
-            }
-        )
+        ws.listener = wsListener
+        updateConnectionStatus(ws.isConnected)
+        updatePhotoCounter()
 
-        val serverIp = getSavedServerIp()
-        ws.connect(serverIp)
+        // Połączenie żyje w ViewModelu — przy obrocie ekranu connect() nic nie robi.
+        if (!ws.connect(getSavedServerIp())) {
+            Toast.makeText(this, R.string.ip_invalid_error, Toast.LENGTH_LONG).show()
+        }
 
         if (allPermissionsGranted()) {
             startCamera()
@@ -67,7 +75,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.imageCaptureButton.setOnClickListener {
-            takePhoto()
+            takePhoto(fromServer = false)
         }
 
         binding.settingsButton.setOnClickListener {
@@ -90,6 +98,10 @@ class MainActivity : AppCompatActivity() {
             binding.connectionStatus.setText(R.string.status_disconnected)
             binding.connectionStatus.setBackgroundResource(R.drawable.bg_connection_status_disconnected)
         }
+    }
+
+    private fun updatePhotoCounter() {
+        binding.photoCounter.text = getString(R.string.photo_counter, viewModel.photoCount)
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -179,64 +191,89 @@ class MainActivity : AppCompatActivity() {
             .setMessage(R.string.settings_dialog_message)
             .setView(layout)
             .setPositiveButton(R.string.save) { _, _ ->
+                saveForceAutofocus(afCheckBox.isChecked)
+
                 val newIp = ipInput.text.toString().trim()
-                if (newIp.isNotEmpty()) {
-                    saveServerIp(newIp)
-                    saveForceAutofocus(afCheckBox.isChecked)
-                    ws.connect(newIp)
-                    Toast.makeText(this, R.string.ip_saved, Toast.LENGTH_SHORT).show()
-                } else {
-                    Toast.makeText(this, R.string.ip_empty_error, Toast.LENGTH_SHORT).show()
+                when {
+                    newIp.isEmpty() ->
+                        Toast.makeText(this, R.string.ip_empty_error, Toast.LENGTH_SHORT).show()
+
+                    WebSocketManager.buildUrl(newIp) == null ->
+                        Toast.makeText(this, R.string.ip_invalid_error, Toast.LENGTH_LONG).show()
+
+                    else -> {
+                        saveServerIp(newIp)
+                        ws.connect(newIp) // nie robi nic, jeśli adres się nie zmienił
+                        Toast.makeText(this, R.string.ip_saved, Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
             .setNegativeButton(R.string.cancel, null)
             .show()
     }
 
-    private fun getSavedServerIp(): String {
-        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-        return prefs.getString(KEY_SERVER_IP, DEFAULT_SERVER_IP) ?: DEFAULT_SERVER_IP
-    }
+    private val prefs by lazy { getSharedPreferences(PREFS_NAME, MODE_PRIVATE) }
+
+    private fun getSavedServerIp(): String =
+        prefs.getString(KEY_SERVER_IP, DEFAULT_SERVER_IP) ?: DEFAULT_SERVER_IP
 
     private fun saveServerIp(ip: String) {
-        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
         prefs.edit { putString(KEY_SERVER_IP, ip) }
     }
 
-    private fun getSavedForceAutofocus(): Boolean {
-        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-        return prefs.getBoolean(KEY_FORCE_AUTOFOCUS, true)
-    }
+    private fun getSavedForceAutofocus(): Boolean =
+        prefs.getBoolean(KEY_FORCE_AUTOFOCUS, true)
 
     private fun saveForceAutofocus(enabled: Boolean) {
-        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
         prefs.edit { putBoolean(KEY_FORCE_AUTOFOCUS, enabled) }
     }
 
-    private fun takePhoto() {
-        val imageCapture = imageCapture ?: return
+    /**
+     * @param fromServer true, gdy zdjęcie zlecił serwer — tylko wtedy odsyłamy
+     * `photo_taken` / `photo_error`.
+     */
+    private fun takePhoto(fromServer: Boolean) {
+        val imageCapture = imageCapture
+        if (imageCapture == null) {
+            Log.w(TAG, "Camera not ready, cannot take photo")
+            if (fromServer) ws.notifyPhotoError()
+            if (!allPermissionsGranted()) {
+                requestPermissions()
+            } else {
+                Toast.makeText(this, R.string.camera_not_ready, Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+
+        if (isCapturing) {
+            Log.w(TAG, "Capture already in progress, ignoring request")
+            if (fromServer) ws.notifyPhotoError()
+            return
+        }
+        isCapturing = true
 
         if (getSavedForceAutofocus()) {
             var hasRun = false
-            val runCaptureOnce = {
+            val runCaptureOnce = Runnable {
                 if (!hasRun) {
                     hasRun = true
-                    performCapture(imageCapture)
+                    performCapture(imageCapture, fromServer)
                 }
             }
 
-            // Fallback safety timeout after 2 seconds
-            binding.root.postDelayed({ runCaptureOnce() }, 2000L)
+            // Zabezpieczenie: jeśli autofocus nie odpowie w 2 s, robimy zdjęcie mimo to.
+            binding.root.postDelayed(runCaptureOnce, FOCUS_TIMEOUT_MS)
 
             triggerFocus {
-                runCaptureOnce()
+                binding.root.removeCallbacks(runCaptureOnce)
+                runCaptureOnce.run()
             }
         } else {
-            performCapture(imageCapture)
+            performCapture(imageCapture, fromServer)
         }
     }
 
-    private fun performCapture(imageCapture: ImageCapture) {
+    private fun performCapture(imageCapture: ImageCapture, fromServer: Boolean) {
         val name = SimpleDateFormat(
             FILENAME_FORMAT,
             Locale.US
@@ -245,10 +282,7 @@ class MainActivity : AppCompatActivity() {
         val contentValues = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, name)
             put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
-            put(
-                MediaStore.Images.Media.RELATIVE_PATH,
-                "Pictures/Scanereyes"
-            )
+            put(MediaStore.Images.Media.RELATIVE_PATH, PHOTOS_RELATIVE_PATH)
         }
 
         val outputOptions = ImageCapture.OutputFileOptions.Builder(
@@ -263,59 +297,59 @@ class MainActivity : AppCompatActivity() {
             object : ImageCapture.OnImageSavedCallback {
 
                 override fun onError(exc: ImageCaptureException) {
+                    isCapturing = false
                     Log.e(TAG, "Photo capture failed", exc)
-                }
-
-                override fun onImageSaved(
-                    output: ImageCapture.OutputFileResults
-                ) {
-                    ws.notifyPhotoTaken()
-
-                    val message =
-                        "Photo capture succeeded: ${output.savedUri}"
-
+                    if (fromServer) ws.notifyPhotoError()
                     Toast.makeText(
                         this@MainActivity,
-                        message,
+                        R.string.photo_capture_failed,
                         Toast.LENGTH_SHORT
                     ).show()
+                }
 
-                    Log.d(TAG, message)
+                override fun onImageSaved(output: ImageCapture.OutputFileResults) {
+                    isCapturing = false
+                    if (fromServer) ws.notifyPhotoTaken()
+
+                    viewModel.photoCount++
+                    updatePhotoCounter()
+
+                    Log.d(TAG, "Photo capture succeeded: ${output.savedUri}")
                 }
             }
         )
     }
 
     private fun startCamera() {
-        val cameraProviderFuture =
-            ProcessCameraProvider.getInstance(this)
+        val cameraProviderFuture = ProcessCameraProvider.getInstance(this)
 
         cameraProviderFuture.addListener({
-
-            val cameraProvider = cameraProviderFuture.get()
-
-            val preview = Preview.Builder()
-                .build()
-                .also {
-                    it.surfaceProvider = binding.viewFinder.surfaceProvider
-                }
-
-            imageCapture = ImageCapture.Builder().build()
-
             try {
+                val cameraProvider = cameraProviderFuture.get()
+
+                val preview = Preview.Builder()
+                    .build()
+                    .also {
+                        it.surfaceProvider = binding.viewFinder.surfaceProvider
+                    }
+
+                // Do fotogrametrii liczy się jakość, a nie opóźnienie migawki.
+                val capture = ImageCapture.Builder()
+                    .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+                    .build()
+
                 cameraProvider.unbindAll()
 
                 camera = cameraProvider.bindToLifecycle(
                     this,
                     CameraSelector.DEFAULT_BACK_CAMERA,
                     preview,
-                    imageCapture
+                    capture
                 )
-
+                imageCapture = capture
             } catch (exc: Exception) {
                 Log.e(TAG, "Use case binding failed", exc)
             }
-
         }, ContextCompat.getMainExecutor(this))
     }
 
@@ -325,40 +359,36 @@ class MainActivity : AppCompatActivity() {
 
     private fun allPermissionsGranted(): Boolean =
         REQUIRED_PERMISSIONS.all {
-            ContextCompat.checkSelfPermission(
-                this,
-                it
-            ) == PackageManager.PERMISSION_GRANTED
+            ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
         }
 
     private val permissionLauncher =
         registerForActivityResult(
             ActivityResultContracts.RequestMultiplePermissions()
         ) { permissions ->
-
             if (permissions.all { it.value }) {
                 startCamera()
             } else {
-                Toast.makeText(
-                    this,
-                    "Camera permission denied",
-                    Toast.LENGTH_SHORT
-                ).show()
+                Toast.makeText(this, R.string.camera_permission_denied, Toast.LENGTH_LONG).show()
             }
         }
 
     override fun onDestroy() {
-        ws.disconnect()
+        // Połączenie zamyka ViewModel.onCleared(); tu tylko odpinamy listener,
+        // żeby nie trzymać referencji do niszczonej Activity.
+        if (ws.listener === wsListener) ws.listener = null
         super.onDestroy()
     }
 
     companion object {
         private const val TAG = "Scanereyes"
         private const val FILENAME_FORMAT = "yyyy-MM-dd-HH-mm-ss-SSS"
+        private const val PHOTOS_RELATIVE_PATH = "Pictures/Scanereyes"
         private const val DEFAULT_SERVER_IP = "192.168.100.118"
         private const val PREFS_NAME = "scanereyes_prefs"
         private const val KEY_SERVER_IP = "server_ip"
         private const val KEY_FORCE_AUTOFOCUS = "force_autofocus"
+        private const val FOCUS_TIMEOUT_MS = 2000L
 
         private val REQUIRED_PERMISSIONS = arrayOf(
             Manifest.permission.CAMERA
