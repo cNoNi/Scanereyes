@@ -21,12 +21,17 @@ import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.AspectRatio
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 import com.google.android.material.checkbox.MaterialCheckBox
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.igorg.scanereyes.camera.ScanCameraConfig
 import com.igorg.scanereyes.databinding.ActivityMainBinding
 import com.igorg.scanereyes.websocket.WebSocketManager
 import java.text.SimpleDateFormat
@@ -43,6 +48,12 @@ class MainActivity : AppCompatActivity() {
     private var imageCapture: ImageCapture? = null
     private var lastFocusPoint: Pair<Float, Float>? = null
     private var isCapturing = false
+    private var isLocking = false
+
+    private var cameraCaps: ScanCameraConfig.Capabilities? = null
+    private val captureStats = ScanCameraConfig.CaptureStats()
+
+    private val isLocked: Boolean get() = viewModel.lockedSettings != null
 
     private val wsListener = object : WebSocketManager.Listener {
         override fun onTakePhoto() {
@@ -84,11 +95,76 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.focusButton.setOnClickListener {
+            if (rejectIfLocked()) return@setOnClickListener
             triggerFocus()
             Toast.makeText(this, R.string.focusing, Toast.LENGTH_SHORT).show()
         }
 
+        binding.lockButton.setOnClickListener {
+            if (isLocked) unlockCameraSettings() else lockCameraSettings()
+        }
+        updateLockButton()
+
         setupTouchGestures()
+    }
+
+    /** Gdy ustawienia są zablokowane, zmiana ostrości/zoomu zepsułaby spójność sesji. */
+    private fun rejectIfLocked(): Boolean {
+        if (!isLocked) return false
+        Toast.makeText(this, R.string.settings_locked_hint, Toast.LENGTH_SHORT).show()
+        return true
+    }
+
+    private fun updateLockButton() {
+        binding.lockButton.setImageResource(
+            if (isLocked) R.drawable.ic_lock else R.drawable.ic_lock_open
+        )
+        binding.lockButton.setBackgroundResource(
+            if (isLocked) R.drawable.bg_connection_status_connected
+            else R.drawable.bg_connection_status_disconnected
+        )
+        binding.lockButton.contentDescription = getString(
+            if (isLocked) R.string.unlock_settings_desc else R.string.lock_settings_desc
+        )
+    }
+
+    /**
+     * Blokuje ostrość, ekspozycję i balans bieli na całą sesję skanowania.
+     * Najpierw ostrzy w ostatnim wybranym punkcie, czeka na ustabilizowanie
+     * ekspozycji, a potem zamraża bieżące parametry.
+     */
+    private fun lockCameraSettings() {
+        val cam = camera ?: return
+        val caps = cameraCaps ?: return
+        if (isLocking) return
+        isLocking = true
+        Toast.makeText(this, R.string.locking_settings, Toast.LENGTH_SHORT).show()
+
+        triggerFocus(lockFocus = true) {
+            binding.root.postDelayed({
+                isLocking = false
+                if (camera !== cam) return@postDelayed
+                val settings = ScanCameraConfig.computeLockedSettings(caps, captureStats)
+                ScanCameraConfig.applyLock(cam, settings)
+                viewModel.lockedSettings = settings
+                updateLockButton()
+
+                val details = settings.describe().ifEmpty { getString(R.string.lock_auto_only) }
+                Toast.makeText(
+                    this,
+                    getString(R.string.settings_locked, details),
+                    Toast.LENGTH_LONG
+                ).show()
+                Log.i(TAG, "Locked camera settings: $settings")
+            }, AE_SETTLE_MS)
+        }
+    }
+
+    private fun unlockCameraSettings() {
+        camera?.let { ScanCameraConfig.clearLock(it) }
+        viewModel.lockedSettings = null
+        updateLockButton()
+        Toast.makeText(this, R.string.settings_unlocked, Toast.LENGTH_SHORT).show()
     }
 
     private fun updateConnectionStatus(isConnected: Boolean) {
@@ -119,6 +195,7 @@ class MainActivity : AppCompatActivity() {
             object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
                 override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
                     scaledDuringGesture = true
+                    if (rejectIfLocked()) return false
                     return camera != null
                 }
 
@@ -140,7 +217,7 @@ class MainActivity : AppCompatActivity() {
                 MotionEvent.ACTION_DOWN -> scaledDuringGesture = false
                 MotionEvent.ACTION_UP -> {
                     view.performClick()
-                    if (!scaledDuringGesture) {
+                    if (!scaledDuringGesture && !rejectIfLocked()) {
                         triggerFocus(event.x, event.y)
                         Toast.makeText(this, R.string.focusing, Toast.LENGTH_SHORT).show()
                     }
@@ -150,6 +227,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.zoomLevel.setOnClickListener {
+            if (rejectIfLocked()) return@setOnClickListener
             setZoomRatio(1f)
             saveCurrentZoom(1f)
         }
@@ -181,6 +259,7 @@ class MainActivity : AppCompatActivity() {
     private fun triggerFocus(
         x: Float? = null,
         y: Float? = null,
+        lockFocus: Boolean = false,
         onComplete: (() -> Unit)? = null
     ) {
         val cam = camera ?: run {
@@ -201,7 +280,10 @@ class MainActivity : AppCompatActivity() {
         val action = FocusMeteringAction.Builder(
             point,
             FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE
-        ).setAutoCancelDuration(5, TimeUnit.SECONDS).build()
+        ).apply {
+            // Przy blokowaniu ostrość ma zostać tam, gdzie ją ustawiono.
+            if (lockFocus) disableAutoCancel() else setAutoCancelDuration(5, TimeUnit.SECONDS)
+        }.build()
 
         val future = cam.cameraControl.startFocusAndMetering(action)
         future.addListener({
@@ -284,7 +366,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun getSavedForceAutofocus(): Boolean =
-        prefs.getBoolean(KEY_FORCE_AUTOFOCUS, true)
+        prefs.getBoolean(KEY_FORCE_AUTOFOCUS, false)
 
     private fun saveForceAutofocus(enabled: Boolean) {
         prefs.edit { putBoolean(KEY_FORCE_AUTOFOCUS, enabled) }
@@ -314,7 +396,7 @@ class MainActivity : AppCompatActivity() {
         }
         isCapturing = true
 
-        if (getSavedForceAutofocus()) {
+        if (getSavedForceAutofocus() && !isLocked) {
             var hasRun = false
             val runCaptureOnce = Runnable {
                 if (!hasRun) {
@@ -388,23 +470,45 @@ class MainActivity : AppCompatActivity() {
         cameraProviderFuture.addListener({
             try {
                 val cameraProvider = cameraProviderFuture.get()
+                val selector = CameraSelector.DEFAULT_BACK_CAMERA
+                val caps = ScanCameraConfig.capabilities(cameraProvider.getCameraInfo(selector))
+                cameraCaps = caps
+
+                // Pełne pole widzenia matrycy (4:3) zarówno w podglądzie, jak i na zdjęciu.
+                val aspect4x3 = AspectRatioStrategy(
+                    AspectRatio.RATIO_4_3,
+                    AspectRatioStrategy.FALLBACK_RULE_AUTO
+                )
 
                 val preview = Preview.Builder()
+                    .setResolutionSelector(
+                        ResolutionSelector.Builder().setAspectRatioStrategy(aspect4x3).build()
+                    )
+                    .apply { ScanCameraConfig.configurePreview(this, caps, captureStats) }
                     .build()
                     .also {
                         it.surfaceProvider = binding.viewFinder.surfaceProvider
                     }
 
-                // Do fotogrametrii liczy się jakość, a nie opóźnienie migawki.
+                // Najwyższa dostępna rozdzielczość, JPEG 100, bez wyostrzania i z minimalnym
+                // odszumianiem — szczegóły dla Metashape są ważniejsze niż szybkość migawki.
                 val capture = ImageCapture.Builder()
                     .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+                    .setJpegQuality(100)
+                    .setResolutionSelector(
+                        ResolutionSelector.Builder()
+                            .setAspectRatioStrategy(aspect4x3)
+                            .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
+                            .build()
+                    )
+                    .apply { ScanCameraConfig.configureCapture(this, caps) }
                     .build()
 
                 cameraProvider.unbindAll()
 
                 val cam = cameraProvider.bindToLifecycle(
                     this,
-                    CameraSelector.DEFAULT_BACK_CAMERA,
+                    selector,
                     preview,
                     capture
                 )
@@ -416,6 +520,10 @@ class MainActivity : AppCompatActivity() {
                 }
                 // Przywrócenie zoomu z poprzedniej sesji — ten sam kadr między skanami.
                 setZoomRatio(prefs.getFloat(KEY_ZOOM_RATIO, 1f))
+
+                // Po odtworzeniu Activity przywracamy blokadę z bieżącej sesji.
+                viewModel.lockedSettings?.let { ScanCameraConfig.applyLock(cam, it) }
+                updateLockButton()
             } catch (exc: Exception) {
                 Log.e(TAG, "Use case binding failed", exc)
             }
@@ -459,6 +567,7 @@ class MainActivity : AppCompatActivity() {
         private const val KEY_FORCE_AUTOFOCUS = "force_autofocus"
         private const val KEY_ZOOM_RATIO = "zoom_ratio"
         private const val FOCUS_TIMEOUT_MS = 2000L
+        private const val AE_SETTLE_MS = 800L
 
         private val REQUIRED_PERMISSIONS = arrayOf(
             Manifest.permission.CAMERA

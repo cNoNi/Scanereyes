@@ -4,7 +4,7 @@
     <string name="settings">Ustawienia</string>
     <string name="settings_dialog_title">Ustawienia serwera i aparatu</string>
     <string name="settings_dialog_message">Wprowadź adres IP serwera WebSocket:</string>
-    <string name="force_autofocus">Wymuszaj autofocus przed zdjęciem</string>
+    <string name="force_autofocus">Wymuszaj autofocus przed zdjęciem (niezalecane: zmienia geometrię między ujęciami, użyj blokady ustawień)</string>
     <string name="focus_button_desc">Ustaw ostrość</string>
     <string name="focusing">Ustawianie ostrości…</string>
     <string name="save">Zapisz</string>
@@ -16,6 +16,13 @@
     <string name="camera_not_ready">Aparat nie jest gotowy</string>
     <string name="photo_capture_failed">Nie udało się zrobić zdjęcia</string>
     <string name="photo_counter">%1$d</string>
+    <string name="lock_settings_desc">Zablokuj ostrość, ekspozycję i balans bieli</string>
+    <string name="unlock_settings_desc">Odblokuj ustawienia aparatu</string>
+    <string name="locking_settings">Ustawianie ostrości i ekspozycji…</string>
+    <string name="settings_locked">Zablokowano: %1$s</string>
+    <string name="lock_auto_only">ostrość, ekspozycja i balans bieli (tryb automatyczny aparatu)</string>
+    <string name="settings_unlocked">Odblokowano ustawienia aparatu</string>
+    <string name="settings_locked_hint">Ustawienia są zablokowane. Odblokuj je, aby zmienić ostrość lub zoom.</string>
     <string name="zoom_level">%1$.1f×</string>
     <string name="zoom_reset_desc">Poziom powiększenia. Dotknij, aby przywrócić 1×.</string>
     <string name="status_connected">CON</string>

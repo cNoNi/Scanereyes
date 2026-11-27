@@ -49,3 +49,15 @@ This guide describes the WebSocket protocol used by the **Scanereyes** Android a
 
 - **Ping/Pong:** The app sends WebSocket pings every 10 seconds. The server must respond to standard RFC 6455 ping frames.
 - **Auto-Reconnect:** If the connection drops, the app automatically retries connecting every 3 seconds.
+
+---
+
+## Scanning Session Workflow (App Side)
+
+The app is tuned for photogrammetry (Agisoft Metashape):
+
+- **Always applied:** optical stabilization off, in-camera distortion correction off (Metashape calibrates the lens itself), sharpening off, minimal noise reduction, ZSL off, JPEG quality 100, highest available 4:3 resolution.
+- **Lock before scanning:** frame the object, tap it to focus, then press the **lock** button. Focus, exposure and white balance are frozen for the whole session, so every photo has identical optics and colors. When the device supports manual sensor control, ISO is lowered to the minimum and exposure time extended (up to 1/10 s) at the same brightness, for less noise.
+- While locked, focus and zoom cannot be changed. Unlock only between scans.
+- Screen orientation is locked to the orientation the app was started in.
+- **Server:** wait for the turntable to settle before sending `take_photo` — with exposures up to 1/10 s, any vibration will blur the photo.
