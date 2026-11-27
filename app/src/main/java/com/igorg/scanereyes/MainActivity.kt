@@ -9,6 +9,7 @@ import android.provider.MediaStore
 import android.text.InputType
 import android.util.Log
 import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.Toast
@@ -87,7 +88,7 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, R.string.focusing, Toast.LENGTH_SHORT).show()
         }
 
-        setupTapToFocus()
+        setupTouchGestures()
     }
 
     private fun updateConnectionStatus(isConnected: Boolean) {
@@ -104,16 +105,77 @@ class MainActivity : AppCompatActivity() {
         binding.photoCounter.text = getString(R.string.photo_counter, viewModel.photoCount)
     }
 
+    /**
+     * Obsługa dotyku na podglądzie:
+     * - szczypanie — zoom,
+     * - pojedyncze tapnięcie (bez szczypania) — ustawienie ostrości w danym punkcie.
+     */
     @SuppressLint("ClickableViewAccessibility")
-    private fun setupTapToFocus() {
+    private fun setupTouchGestures() {
+        var scaledDuringGesture = false
+
+        val scaleDetector = ScaleGestureDetector(
+            this,
+            object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+                    scaledDuringGesture = true
+                    return camera != null
+                }
+
+                override fun onScale(detector: ScaleGestureDetector): Boolean {
+                    val current = camera?.cameraInfo?.zoomState?.value?.zoomRatio ?: return false
+                    setZoomRatio(current * detector.scaleFactor)
+                    return true
+                }
+
+                override fun onScaleEnd(detector: ScaleGestureDetector) {
+                    saveCurrentZoom()
+                }
+            }
+        )
+
         binding.viewFinder.setOnTouchListener { view, event ->
-            if (event.action == MotionEvent.ACTION_UP) {
-                view.performClick()
-                triggerFocus(event.x, event.y)
-                Toast.makeText(this, R.string.focusing, Toast.LENGTH_SHORT).show()
+            scaleDetector.onTouchEvent(event)
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> scaledDuringGesture = false
+                MotionEvent.ACTION_UP -> {
+                    view.performClick()
+                    if (!scaledDuringGesture) {
+                        triggerFocus(event.x, event.y)
+                        Toast.makeText(this, R.string.focusing, Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
             true
         }
+
+        binding.zoomLevel.setOnClickListener {
+            setZoomRatio(1f)
+            saveCurrentZoom(1f)
+        }
+    }
+
+    /** Ustawia zoom, przycinając go do zakresu obsługiwanego przez aparat. */
+    private fun setZoomRatio(ratio: Float) {
+        val cam = camera ?: return
+        val state = cam.cameraInfo.zoomState.value
+        val clamped = if (state != null) {
+            ratio.coerceIn(state.minZoomRatio, state.maxZoomRatio)
+        } else {
+            ratio
+        }
+        cam.cameraControl.setZoomRatio(clamped)
+    }
+
+    private fun saveCurrentZoom(
+        ratio: Float? = camera?.cameraInfo?.zoomState?.value?.zoomRatio
+    ) {
+        ratio ?: return
+        prefs.edit { putFloat(KEY_ZOOM_RATIO, ratio) }
+    }
+
+    private fun updateZoomLabel(ratio: Float) {
+        binding.zoomLevel.text = getString(R.string.zoom_level, ratio)
     }
 
     private fun triggerFocus(
@@ -340,13 +402,20 @@ class MainActivity : AppCompatActivity() {
 
                 cameraProvider.unbindAll()
 
-                camera = cameraProvider.bindToLifecycle(
+                val cam = cameraProvider.bindToLifecycle(
                     this,
                     CameraSelector.DEFAULT_BACK_CAMERA,
                     preview,
                     capture
                 )
+                camera = cam
                 imageCapture = capture
+
+                cam.cameraInfo.zoomState.observe(this) { state ->
+                    updateZoomLabel(state.zoomRatio)
+                }
+                // Przywrócenie zoomu z poprzedniej sesji — ten sam kadr między skanami.
+                setZoomRatio(prefs.getFloat(KEY_ZOOM_RATIO, 1f))
             } catch (exc: Exception) {
                 Log.e(TAG, "Use case binding failed", exc)
             }
@@ -388,6 +457,7 @@ class MainActivity : AppCompatActivity() {
         private const val PREFS_NAME = "scanereyes_prefs"
         private const val KEY_SERVER_IP = "server_ip"
         private const val KEY_FORCE_AUTOFOCUS = "force_autofocus"
+        private const val KEY_ZOOM_RATIO = "zoom_ratio"
         private const val FOCUS_TIMEOUT_MS = 2000L
 
         private val REQUIRED_PERMISSIONS = arrayOf(

@@ -16,6 +16,8 @@
     <string name="camera_not_ready">Aparat nie jest gotowy</string>
     <string name="photo_capture_failed">Nie udało się zrobić zdjęcia</string>
     <string name="photo_counter">%1$d</string>
+    <string name="zoom_level">%1$.1f×</string>
+    <string name="zoom_reset_desc">Poziom powiększenia. Dotknij, aby przywrócić 1×.</string>
     <string name="status_connected">CON</string>
     <string name="status_disconnected">DIS</string>
 </resources>
